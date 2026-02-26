@@ -56,6 +56,11 @@ type ProductVariantLite = {
   id: string
   title?: string | null
   sku?: string | null
+  prices?: Array<{
+    id?: string
+    amount?: number | null
+    currency_code?: string | null
+  }>
 }
 
 type FiscalEventLite = {
@@ -95,6 +100,42 @@ type SyncFiscalStatusResponse = {
   skipped: boolean
 }
 
+type DraftOrderValidationItem = {
+  id: string
+  title?: string | null
+  variant_id?: string | null
+}
+
+type DraftOrderValidationData = {
+  id: string
+  status?: string | null
+  customer_id?: string | null
+  email?: string | null
+  shipping_address?: Record<string, unknown> | null
+  billing_address?: Record<string, unknown> | null
+  items?: DraftOrderValidationItem[]
+}
+
+type DraftOrderValidationResponse = {
+  draft_order?: DraftOrderValidationData | null
+}
+
+type FiscalIssuerListResponse = {
+  fiscal_issuers?: Array<{ id: string }>
+}
+
+type FiscalContractListResponse = {
+  fiscal_contracts?: Array<{ id: string }>
+}
+
+type CustomerFiscalProfilesResponse = {
+  customer_fiscal_profiles?: Array<{ id: string }>
+}
+
+type ProductFiscalProfilesResponse = {
+  product_fiscal_profiles?: Array<{ variant_id?: string | null }>
+}
+
 type CreateSaleFormState = {
   region_id: string
   sales_channel_id: string
@@ -103,6 +144,17 @@ type CreateSaleFormState = {
   variant_id: string
   quantity: string
   unit_price: string
+}
+
+type FiscalPaymentOption = {
+  value: string
+  label: string
+}
+
+type ConvertAndEmitFiscalInput = {
+  draftOrderId: string
+  paymentMethod: string
+  paymentDescription: string
 }
 
 const EMPTY_FORM: CreateSaleFormState = {
@@ -114,6 +166,19 @@ const EMPTY_FORM: CreateSaleFormState = {
   quantity: "1",
   unit_price: "",
 }
+
+const OTHER_PAYMENT_METHOD_CODE = "99"
+
+const FISCAL_PAYMENT_OPTIONS: FiscalPaymentOption[] = [
+  { value: "01", label: "01 - Dinheiro" },
+  { value: "03", label: "03 - Cartao de Credito" },
+  { value: "04", label: "04 - Cartao de Debito" },
+  { value: "15", label: "15 - Boleto Bancario" },
+  { value: "17", label: "17 - PIX" },
+  { value: "18", label: "18 - Transferencia / Carteira Digital" },
+  { value: "19", label: "19 - Fidelidade / Cashback / Credito Virtual" },
+  { value: OTHER_PAYMENT_METHOD_CODE, label: "99 - Outros" },
+]
 
 const formatDateTime = (value?: string | null) => {
   if (!value) {
@@ -254,6 +319,47 @@ const fiscalStatusColor = (
   return "grey"
 }
 
+const resolveVariantUnitPrice = (
+  variant: ProductVariantLite | null | undefined,
+  regionCurrencyCode: string | null | undefined
+) => {
+  if (!variant || !Array.isArray(variant.prices) || variant.prices.length === 0) {
+    return null
+  }
+
+  const normalizedRegionCurrency = `${regionCurrencyCode ?? ""}`.trim().toLowerCase()
+  if (normalizedRegionCurrency) {
+    const matchedByCurrency = variant.prices.find((price) => {
+      const currency = `${price.currency_code ?? ""}`.trim().toLowerCase()
+      return currency === normalizedRegionCurrency
+    })
+
+    if (
+      matchedByCurrency &&
+      typeof matchedByCurrency.amount === "number" &&
+      Number.isFinite(matchedByCurrency.amount) &&
+      matchedByCurrency.amount >= 0
+    ) {
+      return matchedByCurrency.amount
+    }
+  }
+
+  const firstValidAmount = variant.prices.find(
+    (price) =>
+      typeof price.amount === "number" &&
+      Number.isFinite(price.amount) &&
+      price.amount >= 0
+  )?.amount
+
+  return typeof firstValidAmount === "number" ? firstValidAmount : null
+}
+
+const buildFiscalFileBaseName = (fiscalDocument: FiscalDocumentLite) => {
+  const serie = `${fiscalDocument.serie ?? "0"}`.trim() || "0"
+  const numero = `${fiscalDocument.numero_nf ?? "0"}`.trim() || "0"
+  return `nfe_${serie}_${numero}_${fiscalDocument.id.slice(0, 8)}`
+}
+
 const VendasPage = () => {
   const queryClient = useQueryClient()
   const [showForm, setShowForm] = useState(false)
@@ -265,6 +371,10 @@ const VendasPage = () => {
   const [selectedProduct, setSelectedProduct] = useState<ProductLite | null>(null)
   const [lastConvertedOrderId, setLastConvertedOrderId] = useState<string | null>(null)
   const [isTrackingFiscalStatus, setIsTrackingFiscalStatus] = useState(false)
+  const [fiscalPaymentMethod, setFiscalPaymentMethod] = useState<string>(
+    FISCAL_PAYMENT_OPTIONS[0].value
+  )
+  const [fiscalPaymentDescription, setFiscalPaymentDescription] = useState("")
 
   const { data: draftOrdersData, isLoading: isLoadingDraftOrders } = useQuery({
     queryKey: ["vendas", "draft-orders"],
@@ -332,6 +442,14 @@ const VendasPage = () => {
   })
 
   const variants = (variantsData?.variants ?? []) as ProductVariantLite[]
+  const selectedVariant =
+    variants.find((variant) => variant.id === form.variant_id) ?? null
+  const selectedRegion =
+    regions.find((region) => region.id === form.region_id) ?? null
+  const selectedVariantCatalogPrice = resolveVariantUnitPrice(
+    selectedVariant,
+    selectedRegion?.currency_code
+  )
 
   const {
     data: lastOrderFiscalData,
@@ -368,6 +486,14 @@ const VendasPage = () => {
 
   const latestFiscalDocument = lastOrderFiscalData?.fiscal_document ?? null
   const latestFiscalEvent = lastOrderFiscalData?.fiscal_events?.[0] ?? null
+  const latestFiscalDocuments = useMemo(() => {
+    const documents = lastOrderFiscalData?.fiscal_documents ?? []
+    return [...documents].sort((left, right) => {
+      const leftDate = new Date(left.created_at ?? 0).getTime()
+      const rightDate = new Date(right.created_at ?? 0).getTime()
+      return rightDate - leftDate
+    })
+  }, [lastOrderFiscalData?.fiscal_documents])
 
   const customerById = useMemo(
     () => new Map(customers.map((customer) => [customer.id, customer])),
@@ -459,8 +585,109 @@ const VendasPage = () => {
     setForm((previous) => ({
       ...previous,
       variant_id: "",
+      unit_price: "",
     }))
     setIsProductSearchFocused(false)
+  }
+
+  const validateDraftOrderForConversion = async (draftOrderId: string) => {
+    const [issuerResponse, activeContractResponse, draftOrderResponse] =
+      await Promise.all([
+        sdk.client.fetch<FiscalIssuerListResponse>("/admin/fiscal-issuer"),
+        sdk.client.fetch<FiscalContractListResponse>("/admin/fiscal-contract?ativo=true"),
+        sdk.admin.draftOrder.retrieve(draftOrderId, {
+          fields:
+            "id,status,email,customer_id,*items,*shipping_address,*billing_address",
+        }) as Promise<DraftOrderValidationResponse>,
+      ])
+
+    const issues: string[] = []
+
+    if ((issuerResponse.fiscal_issuers ?? []).length === 0) {
+      issues.push("Configure o emitente fiscal antes de converter.")
+    }
+
+    if ((activeContractResponse.fiscal_contracts ?? []).length === 0) {
+      issues.push("Ative um contrato fiscal antes de converter.")
+    }
+
+    const draftOrder = draftOrderResponse.draft_order
+
+    if (!draftOrder) {
+      issues.push("Nao foi possivel carregar o draft_order para validacao.")
+    } else {
+      const customerId = `${draftOrder.customer_id ?? ""}`.trim()
+      const items = draftOrder.items ?? []
+
+      if (!customerId) {
+        issues.push("Selecione um cliente no draft_order antes de converter.")
+      } else {
+        const customerFiscalResponse =
+          await sdk.client.fetch<CustomerFiscalProfilesResponse>(
+            `/admin/customers-fiscal?customer_id=${encodeURIComponent(customerId)}`
+          )
+
+        if ((customerFiscalResponse.customer_fiscal_profiles ?? []).length === 0) {
+          issues.push(
+            `Cliente ${customerId.slice(0, 12)} sem cadastro fiscal na tela do cliente (widget Cadastro Fiscal).`
+          )
+        }
+      }
+
+      if (items.length === 0) {
+        issues.push("Adicione ao menos um item no draft_order antes de converter.")
+      } else {
+        const uniqueVariantIds = Array.from(
+          new Set(
+            items
+              .map((item) => `${item.variant_id ?? ""}`.trim())
+              .filter((variantId) => variantId.length > 0)
+          )
+        )
+
+        if (uniqueVariantIds.length !== items.length) {
+          const missingVariantItems = items
+            .filter((item) => !`${item.variant_id ?? ""}`.trim())
+            .map((item) => item.title?.trim() || item.id)
+          if (missingVariantItems.length > 0) {
+            issues.push(
+              `Itens sem variante definida: ${missingVariantItems.join(", ")}.`
+            )
+          }
+        }
+
+        if (uniqueVariantIds.length > 0) {
+          const productFiscalResponse =
+            await sdk.client.fetch<ProductFiscalProfilesResponse>(
+              `/admin/products-fiscal?variant_ids=${encodeURIComponent(
+                uniqueVariantIds.join(",")
+              )}`
+            )
+
+          const variantIdsWithFiscalProfile = new Set(
+            (productFiscalResponse.product_fiscal_profiles ?? [])
+              .map((profile) => `${profile.variant_id ?? ""}`.trim())
+              .filter((variantId) => variantId.length > 0)
+          )
+
+          const missingVariantIds = uniqueVariantIds.filter(
+            (variantId) => !variantIdsWithFiscalProfile.has(variantId)
+          )
+
+          if (missingVariantIds.length > 0) {
+            issues.push(
+              `Falta perfil fiscal para variante(s): ${missingVariantIds
+                .map((id) => id.slice(0, 12))
+                .join(", ")}.`
+            )
+          }
+        }
+      }
+    }
+
+    if (issues.length > 0) {
+      throw new Error(`Validacao fiscal pendente: ${issues.join(" ")}`)
+    }
   }
 
   const createDraftOrderMutation = useMutation({
@@ -502,6 +729,10 @@ const VendasPage = () => {
           quantity,
         }
         const unitPriceInput = form.unit_price.trim()
+        const catalogUnitPrice = resolveVariantUnitPrice(
+          variants.find((variant) => variant.id === variantId) ?? null,
+          selectedRegion?.currency_code
+        )
 
         if (unitPriceInput.length > 0) {
           const parsedUnitPrice = Number(unitPriceInput)
@@ -509,6 +740,12 @@ const VendasPage = () => {
             throw new Error("Preco unitario invalido.")
           }
           item.unit_price = parsedUnitPrice
+        } else if (catalogUnitPrice !== null) {
+          item.unit_price = catalogUnitPrice
+        } else {
+          throw new Error(
+            "A variante selecionada nao possui preco cadastrado no catalogo para a regiao/moeda atual. Informe o preco unitario."
+          )
         }
 
         payload.items = [item]
@@ -533,8 +770,10 @@ const VendasPage = () => {
   })
 
   const convertToOrderMutation = useMutation({
-    mutationFn: (draftOrderId: string) =>
-      sdk.admin.draftOrder.convertToOrder(draftOrderId),
+    mutationFn: async (draftOrderId: string) => {
+      await validateDraftOrderForConversion(draftOrderId)
+      return sdk.admin.draftOrder.convertToOrder(draftOrderId)
+    },
     onSuccess: async ({ order }) => {
       await queryClient.invalidateQueries({
         queryKey: ["vendas", "draft-orders"],
@@ -553,19 +792,45 @@ const VendasPage = () => {
   })
 
   const convertAndEmitFiscalMutation = useMutation({
-    mutationFn: async (draftOrderId: string) => {
+    mutationFn: async (input: ConvertAndEmitFiscalInput) => {
+      const draftOrderId = input.draftOrderId
+      const paymentMethod = input.paymentMethod.trim()
+      const paymentDescription = input.paymentDescription.trim()
+
+      await validateDraftOrderForConversion(draftOrderId)
       const { order } = await sdk.admin.draftOrder.convertToOrder(draftOrderId)
 
       await sdk.client.fetch(`/admin/orders/${order.id}/fiscal/prepare`, {
         method: "POST",
       })
 
+      if (
+        paymentMethod === OTHER_PAYMENT_METHOD_CODE &&
+        paymentDescription.length === 0
+      ) {
+        throw new Error(
+          "Informe a descricao da forma de pagamento quando selecionar 99 - Outros."
+        )
+      }
+
+      const paymentPayload: Record<string, unknown> = {
+        tPag: paymentMethod,
+      }
+
+      if (paymentMethod === OTHER_PAYMENT_METHOD_CODE) {
+        paymentPayload.xPag = paymentDescription
+      }
+
       await sdk.client.fetch(`/admin/orders/${order.id}/fiscal/emit`, {
         method: "POST",
-        body: {},
+        body: {
+          payload_enviado: {
+            pagamento: paymentPayload,
+          },
+        },
       })
 
-      return { order }
+      return { order, draftOrderId }
     },
     onSuccess: async ({ order }) => {
       await queryClient.invalidateQueries({
@@ -643,12 +908,42 @@ const VendasPage = () => {
 
     const hasSelectedVariant = variants.some((variant) => variant.id === form.variant_id)
     if (!hasSelectedVariant && variants.length > 0) {
+      const defaultVariant = variants[0]
+      const defaultUnitPrice = resolveVariantUnitPrice(
+        defaultVariant,
+        selectedRegion?.currency_code
+      )
       setForm((previous) => ({
         ...previous,
-        variant_id: variants[0].id,
+        variant_id: defaultVariant.id,
+        unit_price:
+          defaultUnitPrice !== null ? `${defaultUnitPrice}` : previous.unit_price,
       }))
     }
-  }, [selectedProduct, variants, form.variant_id])
+  }, [selectedProduct, variants, form.variant_id, selectedRegion?.currency_code])
+
+  const downloadRemoteFile = async (url: string, filename: string) => {
+    try {
+      const response = await fetch(url)
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement("a")
+      anchor.href = objectUrl
+      anchor.download = filename
+      document.body.append(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(objectUrl)
+      toast.success(`Arquivo salvo: ${filename}`)
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer")
+      toast.success("Arquivo aberto em nova aba para download.")
+    }
+  }
 
   return (
     <>
@@ -739,6 +1034,82 @@ const VendasPage = () => {
                           : "Sincronizacao automatica pausada."}
                     </Text>
                   </div>
+
+                  <div className="pt-3 flex flex-col gap-2">
+                    <Text size="small" leading="compact" weight="plus">
+                      Notas fiscais do pedido
+                    </Text>
+                    {latestFiscalDocuments.length === 0 ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Nenhuma NF-e criada para este pedido.
+                      </Text>
+                    ) : (
+                      latestFiscalDocuments.map((document) => {
+                        const fileBaseName = buildFiscalFileBaseName(document)
+                        return (
+                          <div
+                            key={document.id}
+                            className="border border-ui-border-base rounded-md px-3 py-2 flex flex-col gap-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex flex-col">
+                                <Text size="small" leading="compact" weight="plus">
+                                  NF-e {document.serie ?? "-"} / {document.numero_nf ?? "-"}
+                                </Text>
+                                <Text size="xsmall" className="text-ui-fg-subtle">
+                                  {formatDateTime(document.created_at)}
+                                </Text>
+                              </div>
+                              <Badge
+                                size="2xsmall"
+                                rounded="full"
+                                color={fiscalStatusColor(document.status)}
+                              >
+                                {fiscalStatusLabel(document.status)}
+                              </Badge>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                size="small"
+                                variant="secondary"
+                                disabled={!document.url_danfe}
+                                onClick={() =>
+                                  document.url_danfe
+                                    ? void downloadRemoteFile(
+                                        document.url_danfe,
+                                        `${fileBaseName}.pdf`
+                                      )
+                                    : undefined
+                                }
+                              >
+                                Salvar PDF
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="secondary"
+                                disabled={!document.url_xml}
+                                onClick={() =>
+                                  document.url_xml
+                                    ? void downloadRemoteFile(
+                                        document.url_xml,
+                                        `${fileBaseName}.xml`
+                                      )
+                                    : undefined
+                                }
+                              >
+                                Salvar XML
+                              </Button>
+                              {!document.url_danfe || !document.url_xml ? (
+                                <Text size="xsmall" className="text-ui-fg-subtle">
+                                  Arquivo ainda nao disponivel para este tipo.
+                                </Text>
+                              ) : null}
+                            </div>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -758,115 +1129,168 @@ const VendasPage = () => {
               </Text>
             </div>
           ) : (
-            <Table>
-              <Table.Header>
-                <Table.Row>
-                  <Table.HeaderCell>Draft</Table.HeaderCell>
-                  <Table.HeaderCell>Status</Table.HeaderCell>
-                  <Table.HeaderCell>Email</Table.HeaderCell>
-                  <Table.HeaderCell>Cliente</Table.HeaderCell>
-                  <Table.HeaderCell>Criado em</Table.HeaderCell>
-                  <Table.HeaderCell></Table.HeaderCell>
-                </Table.Row>
-              </Table.Header>
-              <Table.Body>
-                {draftOrders.length === 0 ? (
+            <>
+              <div className="px-6 py-4 border-b border-ui-border-base bg-ui-bg-subtle">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-y-2">
+                    <Label>Forma de pagamento da NF-e (tPag)</Label>
+                    <Select
+                      value={fiscalPaymentMethod}
+                      onValueChange={(value) => {
+                        setFiscalPaymentMethod(value)
+                        if (value !== OTHER_PAYMENT_METHOD_CODE) {
+                          setFiscalPaymentDescription("")
+                        }
+                      }}
+                    >
+                      <Select.Trigger>
+                        <Select.Value placeholder="Selecione a forma de pagamento" />
+                      </Select.Trigger>
+                      <Select.Content>
+                        {FISCAL_PAYMENT_OPTIONS.map((option) => (
+                          <Select.Item key={option.value} value={option.value}>
+                            {option.label}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select>
+                  </div>
+
+                  {fiscalPaymentMethod === OTHER_PAYMENT_METHOD_CODE ? (
+                    <div className="flex flex-col gap-y-2">
+                      <Label>Descricao da forma (xPag)</Label>
+                      <Input
+                        value={fiscalPaymentDescription}
+                        onChange={(event) =>
+                          setFiscalPaymentDescription(event.target.value)
+                        }
+                        placeholder="Ex.: Credito interno, Carteira da loja"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+                <Text size="xsmall" className="text-ui-fg-subtle pt-2 block">
+                  Essa selecao sera usada no botao "Converter + NF-e".
+                </Text>
+              </div>
+
+              <Table>
+                <Table.Header>
                   <Table.Row>
-                    <Table.Cell>
-                      <Text size="small" className="text-ui-fg-subtle py-4 block text-center">
-                        Nenhuma venda interna criada ainda.
-                      </Text>
-                    </Table.Cell>
+                    <Table.HeaderCell>Draft</Table.HeaderCell>
+                    <Table.HeaderCell>Status</Table.HeaderCell>
+                    <Table.HeaderCell>Email</Table.HeaderCell>
+                    <Table.HeaderCell>Cliente</Table.HeaderCell>
+                    <Table.HeaderCell>Criado em</Table.HeaderCell>
+                    <Table.HeaderCell></Table.HeaderCell>
                   </Table.Row>
-                ) : (
-                  draftOrders.map((draftOrder) => (
-                    <Table.Row key={draftOrder.id}>
+                </Table.Header>
+                <Table.Body>
+                  {draftOrders.length === 0 ? (
+                    <Table.Row>
                       <Table.Cell>
-                        <Text size="small" leading="compact" weight="plus">
-                          {draftOrder.display_id
-                            ? `#${draftOrder.display_id}`
-                            : draftOrder.id.slice(0, 12)}
+                        <Text size="small" className="text-ui-fg-subtle py-4 block text-center">
+                          Nenhuma venda interna criada ainda.
                         </Text>
-                        <Text size="xsmall" className="text-ui-fg-subtle font-mono">
-                          {draftOrder.id}
-                        </Text>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Badge
-                          size="2xsmall"
-                          rounded="full"
-                          color={statusColor(draftOrder.status)}
-                        >
-                          {statusLabel(draftOrder.status)}
-                        </Badge>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Text size="small">{draftOrder.email ?? "-"}</Text>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Text size="small" className="font-mono">
-                          {draftOrder.customer_id ? draftOrder.customer_id.slice(0, 12) : "-"}
-                        </Text>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Text size="small">{formatDateTime(draftOrder.created_at)}</Text>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            size="small"
-                            variant="secondary"
-                            disabled={
-                              convertToOrderMutation.isPending ||
-                              convertAndEmitFiscalMutation.isPending ||
-                              `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
-                            }
-                            isLoading={
-                              convertToOrderMutation.isPending &&
-                              convertToOrderMutation.variables === draftOrder.id
-                            }
-                            onClick={() => convertToOrderMutation.mutate(draftOrder.id)}
-                          >
-                            Converter
-                          </Button>
-                          <Button
-                            size="small"
-                            disabled={
-                              convertToOrderMutation.isPending ||
-                              convertAndEmitFiscalMutation.isPending ||
-                              `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
-                            }
-                            isLoading={
-                              convertAndEmitFiscalMutation.isPending &&
-                              convertAndEmitFiscalMutation.variables === draftOrder.id
-                            }
-                            onClick={() => convertAndEmitFiscalMutation.mutate(draftOrder.id)}
-                          >
-                            Converter + NF-e
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="danger"
-                            disabled={
-                              deleteDraftOrderMutation.isPending ||
-                              convertToOrderMutation.isPending ||
-                              convertAndEmitFiscalMutation.isPending
-                            }
-                            isLoading={
-                              deleteDraftOrderMutation.isPending &&
-                              deleteDraftOrderMutation.variables === draftOrder.id
-                            }
-                            onClick={() => deleteDraftOrderMutation.mutate(draftOrder.id)}
-                          >
-                            Excluir
-                          </Button>
-                        </div>
                       </Table.Cell>
                     </Table.Row>
-                  ))
-                )}
-              </Table.Body>
-            </Table>
+                  ) : (
+                    draftOrders.map((draftOrder) => (
+                      <Table.Row key={draftOrder.id}>
+                        <Table.Cell>
+                          <Text size="small" leading="compact" weight="plus">
+                            {draftOrder.display_id
+                              ? `#${draftOrder.display_id}`
+                              : draftOrder.id.slice(0, 12)}
+                          </Text>
+                          <Text size="xsmall" className="text-ui-fg-subtle font-mono">
+                            {draftOrder.id}
+                          </Text>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Badge
+                            size="2xsmall"
+                            rounded="full"
+                            color={statusColor(draftOrder.status)}
+                          >
+                            {statusLabel(draftOrder.status)}
+                          </Badge>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Text size="small">{draftOrder.email ?? "-"}</Text>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Text size="small" className="font-mono">
+                            {draftOrder.customer_id ? draftOrder.customer_id.slice(0, 12) : "-"}
+                          </Text>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Text size="small">{formatDateTime(draftOrder.created_at)}</Text>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              disabled={
+                                convertToOrderMutation.isPending ||
+                                convertAndEmitFiscalMutation.isPending ||
+                                `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
+                              }
+                              isLoading={
+                                convertToOrderMutation.isPending &&
+                                convertToOrderMutation.variables === draftOrder.id
+                              }
+                              onClick={() => convertToOrderMutation.mutate(draftOrder.id)}
+                            >
+                              Converter
+                            </Button>
+                            <Button
+                              size="small"
+                              disabled={
+                                convertToOrderMutation.isPending ||
+                                convertAndEmitFiscalMutation.isPending ||
+                                `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
+                              }
+                              isLoading={
+                                convertAndEmitFiscalMutation.isPending &&
+                                convertAndEmitFiscalMutation.variables?.draftOrderId ===
+                                  draftOrder.id
+                              }
+                              onClick={() =>
+                                convertAndEmitFiscalMutation.mutate({
+                                  draftOrderId: draftOrder.id,
+                                  paymentMethod: fiscalPaymentMethod,
+                                  paymentDescription: fiscalPaymentDescription,
+                                })
+                              }
+                            >
+                              Converter + NF-e
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="danger"
+                              disabled={
+                                deleteDraftOrderMutation.isPending ||
+                                convertToOrderMutation.isPending ||
+                                convertAndEmitFiscalMutation.isPending
+                              }
+                              isLoading={
+                                deleteDraftOrderMutation.isPending &&
+                                deleteDraftOrderMutation.variables === draftOrder.id
+                              }
+                              onClick={() => deleteDraftOrderMutation.mutate(draftOrder.id)}
+                            >
+                              Excluir
+                            </Button>
+                          </div>
+                        </Table.Cell>
+                      </Table.Row>
+                    ))
+                  )}
+                </Table.Body>
+              </Table>
+            </>
           )}
         </Container>
 
@@ -1080,9 +1504,22 @@ const VendasPage = () => {
                 <Label>Variante</Label>
                 <Select
                   value={form.variant_id}
-                  onValueChange={(value) =>
-                    setForm((previous) => ({ ...previous, variant_id: value }))
-                  }
+                  onValueChange={(value) => {
+                    const variant = variants.find((entry) => entry.id === value) ?? null
+                    const catalogUnitPrice = resolveVariantUnitPrice(
+                      variant,
+                      selectedRegion?.currency_code
+                    )
+
+                    setForm((previous) => ({
+                      ...previous,
+                      variant_id: value,
+                      unit_price:
+                        catalogUnitPrice !== null
+                          ? `${catalogUnitPrice}`
+                          : previous.unit_price,
+                    }))
+                  }}
                   disabled={!selectedProduct || isLoadingVariants || variants.length === 0}
                 >
                   <Select.Trigger>
@@ -1123,6 +1560,20 @@ const VendasPage = () => {
                   Se selecionar produto + variante, o item sera adicionado no draft. Sem item, o
                   draft pode ser complementado depois.
                 </Text>
+                {form.variant_id ? (
+                  selectedVariantCatalogPrice !== null ? (
+                    <Text size="xsmall" className="text-ui-fg-subtle">
+                      Preco do catalogo detectado: {selectedVariantCatalogPrice}
+                      {selectedRegion?.currency_code
+                        ? ` ${selectedRegion.currency_code.toUpperCase()}`
+                        : ""}
+                    </Text>
+                  ) : (
+                    <Text size="xsmall" className="text-ui-fg-subtle">
+                      Essa variante nao possui preco de catalogo para a regiao/moeda atual.
+                    </Text>
+                  )
+                ) : null}
               </div>
             </div>
           </Container>

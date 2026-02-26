@@ -2,6 +2,7 @@ import { defineWidgetConfig } from "@medusajs/admin-sdk"
 import { AdminOrder, DetailWidgetProps } from "@medusajs/framework/types"
 import { Badge, Button, Container, Heading, Text, toast } from "@medusajs/ui"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useMemo, useState } from "react"
 import { sdk } from "../lib/sdk"
 
 type FiscalEvent = {
@@ -105,12 +106,63 @@ const statusColor = (
   return "grey"
 }
 
+const isTerminalFiscalStatus = (status?: string | null) => {
+  const normalized = formatStatus(status)
+  return (
+    normalized === "autorizado" ||
+    normalized === "rejeitado" ||
+    normalized === "denegado" ||
+    normalized === "cancelado" ||
+    normalized === "erro"
+  )
+}
+
+const hasAuthorizedFiscalDocument = (fiscalDocuments: FiscalDocument[]) =>
+  fiscalDocuments.some((document) => formatStatus(document.status) === "autorizado")
+
+const canEmitFiscalDocument = (
+  fiscalDocument: FiscalDocument | null,
+  fiscalDocuments: FiscalDocument[]
+) => {
+  if (hasAuthorizedFiscalDocument(fiscalDocuments)) {
+    return false
+  }
+
+  if (!fiscalDocument) {
+    return true
+  }
+
+  const normalized = formatStatus(fiscalDocument.status)
+  return normalized === "rascunho" || normalized === "erro"
+}
+
+const buildNfeFileBaseName = (fiscalDocument: FiscalDocument) => {
+  const serie = `${fiscalDocument.serie ?? "0"}`.trim() || "0"
+  const numero = `${fiscalDocument.numero_nf ?? "0"}`.trim() || "0"
+  return `nfe_${serie}_${numero}_${fiscalDocument.id.slice(0, 8)}`
+}
+
 const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
   const queryClient = useQueryClient()
+  const [isAutoSyncEnabled, setIsAutoSyncEnabled] = useState(true)
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["order-fiscal", order.id],
-    queryFn: () => sdk.client.fetch<OrderFiscalResponse>(`/admin/orders/${order.id}/fiscal`),
+    queryFn: async () => {
+      if (isAutoSyncEnabled) {
+        try {
+          await sdk.client.fetch<SyncFiscalStatusResponse>(
+            `/admin/orders/${order.id}/fiscal/sync`,
+            { method: "POST" }
+          )
+        } catch {
+          // Em modo automatico, ignora erro de sync e tenta carregar o estado local atual.
+        }
+      }
+
+      return sdk.client.fetch<OrderFiscalResponse>(`/admin/orders/${order.id}/fiscal`)
+    },
+    refetchInterval: isAutoSyncEnabled ? 3000 : false,
   })
 
   const invalidateFiscalQuery = async () => {
@@ -118,24 +170,6 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
       queryKey: ["order-fiscal", order.id],
     })
   }
-
-  const prepareMutation = useMutation({
-    mutationFn: () =>
-      sdk.client.fetch(`/admin/orders/${order.id}/fiscal/prepare`, {
-        method: "POST",
-      }),
-    onSuccess: async () => {
-      await invalidateFiscalQuery()
-      toast.success("Documento fiscal preparado.")
-    },
-    onError: (error: unknown) => {
-      const message =
-        error instanceof Error && error.message
-          ? error.message
-          : "Nao foi possivel preparar o documento fiscal."
-      toast.error(message)
-    },
-  })
 
   const emitMutation = useMutation({
     mutationFn: () =>
@@ -145,7 +179,8 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
       }),
     onSuccess: async () => {
       await invalidateFiscalQuery()
-      toast.success("Solicitacao de emissao criada.")
+      setIsAutoSyncEnabled(true)
+      toast.success("Solicitacao de emissao criada (preparo automatico).")
     },
     onError: (error: unknown) => {
       const message =
@@ -179,9 +214,47 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
   })
 
   const fiscalDocument = data?.fiscal_document ?? null
+  const fiscalDocuments = useMemo(() => {
+    const documents = data?.fiscal_documents ?? []
+    return [...documents].sort((left, right) => {
+      const leftDate = new Date(left.created_at ?? 0).getTime()
+      const rightDate = new Date(right.created_at ?? 0).getTime()
+      return rightDate - leftDate
+    })
+  }, [data?.fiscal_documents])
   const fiscalEvents = data?.fiscal_events ?? []
-  const isBusy =
-    prepareMutation.isPending || emitMutation.isPending || syncMutation.isPending
+  const hasAuthorized = hasAuthorizedFiscalDocument(fiscalDocuments)
+  const canEmit = canEmitFiscalDocument(fiscalDocument, fiscalDocuments)
+  const isBusy = emitMutation.isPending || syncMutation.isPending
+
+  useEffect(() => {
+    if (isAutoSyncEnabled && isTerminalFiscalStatus(fiscalDocument?.status)) {
+      setIsAutoSyncEnabled(false)
+    }
+  }, [isAutoSyncEnabled, fiscalDocument?.status])
+
+  const downloadRemoteFile = async (url: string, filename: string) => {
+    try {
+      const response = await fetch(url)
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement("a")
+      anchor.href = objectUrl
+      anchor.download = filename
+      document.body.append(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(objectUrl)
+      toast.success(`Arquivo salvo: ${filename}`)
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer")
+      toast.success("Arquivo aberto em nova aba para download.")
+    }
+  }
 
   return (
     <Container className="divide-y p-0">
@@ -189,7 +262,7 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
         <div className="flex flex-col gap-y-1">
           <Heading level="h2">Fiscal</Heading>
           <Text size="small" className="text-ui-fg-subtle">
-            Prepare, emita e acompanhe o status da NF-e deste pedido.
+            Emita e acompanhe automaticamente o status da NF-e deste pedido.
           </Text>
         </div>
         <Badge
@@ -314,25 +387,103 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
             isLoading={syncMutation.isPending}
             onClick={() => syncMutation.mutate()}
           >
-            Sincronizar status
+            Sincronizar agora
           </Button>
           <Button
             size="small"
-            variant="secondary"
-            disabled={isBusy}
-            isLoading={prepareMutation.isPending}
-            onClick={() => prepareMutation.mutate()}
-          >
-            Preparar NF-e
-          </Button>
-          <Button
-            size="small"
-            disabled={isBusy}
+            disabled={isBusy || !canEmit}
             isLoading={emitMutation.isPending}
             onClick={() => emitMutation.mutate()}
           >
             Emitir NF-e
           </Button>
+        </div>
+        <Text size="xsmall" className="text-ui-fg-subtle">
+          {isAutoSyncEnabled
+            ? "Sincronizacao automatica ativa a cada 3s."
+            : "Sincronizacao automatica pausada (status final atingido)."}
+        </Text>
+        {hasAuthorized ? (
+          <Text size="small" className="text-ui-fg-subtle">
+            Este pedido ja possui NF-e autorizada. Nova emissao foi bloqueada.
+          </Text>
+        ) : null}
+
+        <div className="flex flex-col gap-2">
+          <Text size="small" leading="compact" weight="plus">
+            Notas fiscais criadas
+          </Text>
+          {fiscalDocuments.length === 0 ? (
+            <Text size="small" className="text-ui-fg-subtle">
+              Nenhuma NF-e criada para este pedido.
+            </Text>
+          ) : (
+            fiscalDocuments.map((document) => {
+              const fileBaseName = buildNfeFileBaseName(document)
+              return (
+                <div
+                  key={document.id}
+                  className="border border-ui-border-base rounded-md px-3 py-2 flex flex-col gap-y-2"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col">
+                      <Text size="small" leading="compact" weight="plus">
+                        NF-e {document.serie ?? "-"} / {document.numero_nf ?? "-"}
+                      </Text>
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        {toDateTimeLabel(document.created_at)}
+                      </Text>
+                    </div>
+                    <Badge
+                      size="2xsmall"
+                      color={statusColor(document.status)}
+                      rounded="full"
+                    >
+                      {statusLabel(document.status)}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      disabled={!document.url_danfe}
+                      onClick={() =>
+                        document.url_danfe
+                          ? void downloadRemoteFile(
+                              document.url_danfe,
+                              `${fileBaseName}.pdf`
+                            )
+                          : undefined
+                      }
+                    >
+                      Salvar PDF
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      disabled={!document.url_xml}
+                      onClick={() =>
+                        document.url_xml
+                          ? void downloadRemoteFile(
+                              document.url_xml,
+                              `${fileBaseName}.xml`
+                            )
+                          : undefined
+                      }
+                    >
+                      Salvar XML
+                    </Button>
+                    {!document.url_danfe || !document.url_xml ? (
+                      <Text size="small" className="text-ui-fg-subtle">
+                        Arquivos ainda nao disponiveis.
+                      </Text>
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })
+          )}
         </div>
 
         <div className="flex flex-col gap-2">

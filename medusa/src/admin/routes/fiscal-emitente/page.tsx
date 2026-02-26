@@ -34,6 +34,27 @@ type FiscalIssuer = {
   codigo_ibge_uf: number
 }
 
+type CnpjLookup = {
+  cnpj: string
+  razao_social: string
+  inscricao_estadual?: string | null
+  endereco?: string | null
+  numero?: string | null
+  complemento?: string | null
+  bairro?: string | null
+  cidade?: string | null
+  codigo_ibge_municipio?: string | null
+  uf?: string | null
+  cep?: string | null
+  telefone?: string | null
+  email?: string | null
+  codigo_ibge_uf?: number | null
+}
+
+type CnpjLookupResponse = {
+  cnpj_lookup: CnpjLookup
+}
+
 type FormData = {
   razao_social: string
   cnpj: string
@@ -44,12 +65,10 @@ type FormData = {
   complemento: string
   bairro: string
   cidade: string
-  codigo_ibge_municipio: string
   uf: string
   cep: string
   telefone: string
   email: string
-  codigo_ibge_uf: string
 }
 
 const EMPTY_FORM: FormData = {
@@ -62,12 +81,10 @@ const EMPTY_FORM: FormData = {
   complemento: "",
   bairro: "",
   cidade: "",
-  codigo_ibge_municipio: "",
   uf: "",
   cep: "",
   telefone: "",
   email: "",
-  codigo_ibge_uf: "",
 }
 
 const cleanDigits = (value: string) => value.replace(/\D/g, "")
@@ -139,6 +156,55 @@ const FiscalEmitentePage = () => {
     },
   })
 
+  const lookupCnpjMutation = useMutation({
+    mutationFn: async () => {
+      const cnpj = cleanDigits(form.cnpj)
+
+      if (cnpj.length !== 14) {
+        throw new Error("Informe um CNPJ com 14 digitos para consulta.")
+      }
+
+      return sdk.client.fetch<CnpjLookupResponse>(`/admin/fiscal-issuer/cnpj/${cnpj}`)
+    },
+    onSuccess: ({ cnpj_lookup }) => {
+      setForm((previous) => ({
+        ...previous,
+        cnpj: cnpj_lookup.cnpj || previous.cnpj,
+        razao_social: cnpj_lookup.razao_social || previous.razao_social,
+        inscricao_estadual:
+          `${cnpj_lookup.inscricao_estadual ?? ""}`.trim() || previous.inscricao_estadual,
+        endereco: `${cnpj_lookup.endereco ?? ""}`.trim() || previous.endereco,
+        numero: `${cnpj_lookup.numero ?? ""}`.trim() || previous.numero,
+        complemento: `${cnpj_lookup.complemento ?? ""}`.trim() || previous.complemento,
+        bairro: `${cnpj_lookup.bairro ?? ""}`.trim() || previous.bairro,
+        cidade: `${cnpj_lookup.cidade ?? ""}`.trim() || previous.cidade,
+        uf: `${cnpj_lookup.uf ?? ""}`.trim().toUpperCase() || previous.uf,
+        cep: `${cnpj_lookup.cep ?? ""}`.trim() || previous.cep,
+        telefone: `${cnpj_lookup.telefone ?? ""}`.trim() || previous.telefone,
+        email: `${cnpj_lookup.email ?? ""}`.trim() || previous.email,
+        crt: "4",
+      }))
+
+      const missingAfterLookup: string[] = []
+      if (!`${cnpj_lookup.cidade ?? ""}`.trim()) {
+        missingAfterLookup.push("cidade")
+      }
+
+      toast.success(
+        missingAfterLookup.length > 0
+          ? `Dados carregados da consulta CNPJ. Complete manualmente: ${missingAfterLookup.join(", ")}.`
+          : "Dados carregados da consulta CNPJ. Revise antes de salvar."
+      )
+    },
+    onError: (error: unknown) => {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Nao foi possivel consultar o CNPJ na Nuvem Fiscal."
+      toast.error(message)
+    },
+  })
+
   const resetForm = () => {
     setForm(EMPTY_FORM)
     setEditingId(null)
@@ -162,12 +228,10 @@ const FiscalEmitentePage = () => {
       complemento: value.complemento ?? "",
       bairro: value.bairro ?? "",
       cidade: value.cidade ?? "",
-      codigo_ibge_municipio: value.codigo_ibge_municipio ?? "",
       uf: value.uf ?? "",
       cep: value.cep ?? "",
       telefone: value.telefone ?? "",
       email: value.email ?? "",
-      codigo_ibge_uf: `${value.codigo_ibge_uf ?? ""}`,
     })
     setEditingId(value.id)
     setShowForm(true)
@@ -176,25 +240,41 @@ const FiscalEmitentePage = () => {
   const handleSubmit = () => {
     const cnpj = cleanDigits(form.cnpj)
     const cep = cleanDigits(form.cep)
-    const codigoIbgeMunicipio = cleanDigits(form.codigo_ibge_municipio)
-    const codigoIbgeUf = Number.parseInt(form.codigo_ibge_uf, 10)
     const crt = Number.parseInt(form.crt, 10)
     const uf = form.uf.trim().toUpperCase()
 
-    if (
-      !form.razao_social.trim() ||
-      cnpj.length !== 14 ||
-      !form.inscricao_estadual.trim() ||
-      !form.endereco.trim() ||
-      !form.numero.trim() ||
-      !form.bairro.trim() ||
-      !form.cidade.trim() ||
-      codigoIbgeMunicipio.length !== 7 ||
-      uf.length !== 2 ||
-      cep.length !== 8 ||
-      !Number.isFinite(codigoIbgeUf)
-    ) {
-      toast.error("Preencha os campos obrigatorios do emitente (CNPJ/CEP/IBGE validos).")
+    const missingFields: string[] = []
+
+    if (!form.razao_social.trim()) {
+      missingFields.push("razao social")
+    }
+    if (cnpj.length !== 14) {
+      missingFields.push("cnpj (14 digitos)")
+    }
+    if (!form.inscricao_estadual.trim()) {
+      missingFields.push("inscricao estadual")
+    }
+    if (!form.endereco.trim()) {
+      missingFields.push("endereco")
+    }
+    if (!form.numero.trim()) {
+      missingFields.push("numero")
+    }
+    if (!form.bairro.trim()) {
+      missingFields.push("bairro")
+    }
+    if (!form.cidade.trim()) {
+      missingFields.push("cidade")
+    }
+    if (uf.length !== 2) {
+      missingFields.push("UF")
+    }
+    if (cep.length !== 8) {
+      missingFields.push("cep (8 digitos)")
+    }
+
+    if (missingFields.length > 0) {
+      toast.error(`Preencha os campos obrigatorios: ${missingFields.join(", ")}.`)
       return
     }
 
@@ -208,12 +288,10 @@ const FiscalEmitentePage = () => {
       complemento: form.complemento.trim() || null,
       bairro: form.bairro.trim(),
       cidade: form.cidade.trim(),
-      codigo_ibge_municipio: codigoIbgeMunicipio,
       uf,
       cep,
       telefone: form.telefone.trim() || null,
       email: form.email.trim() || null,
-      codigo_ibge_uf: codigoIbgeUf,
     }
 
     if (editingId) {
@@ -226,6 +304,7 @@ const FiscalEmitentePage = () => {
 
   const isMutating =
     createMutation.isPending || updateMutation.isPending || deleteMutation.isPending
+  const isFormBusy = isMutating || lookupCnpjMutation.isPending
 
   return (
     <>
@@ -319,15 +398,15 @@ const FiscalEmitentePage = () => {
                 <Button
                   size="small"
                   variant="secondary"
-                  disabled={isMutating}
+                  disabled={isFormBusy}
                   onClick={resetForm}
                 >
                   Cancelar
                 </Button>
                 <Button
                   size="small"
-                  disabled={isMutating}
-                  isLoading={isMutating}
+                  disabled={isFormBusy}
+                  isLoading={createMutation.isPending || updateMutation.isPending}
                   onClick={handleSubmit}
                 >
                   Salvar
@@ -346,12 +425,28 @@ const FiscalEmitentePage = () => {
                 />
               </div>
 
-              <div className="flex flex-col gap-y-2">
+              <div className="flex flex-col gap-y-2 md:col-span-2">
                 <Label>CNPJ (14 digitos)</Label>
-                <Input
-                  value={form.cnpj}
-                  onChange={(event) => setForm((prev) => ({ ...prev, cnpj: event.target.value }))}
-                />
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={form.cnpj}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, cnpj: event.target.value }))
+                    }
+                  />
+                  <Button
+                    size="small"
+                    variant="secondary"
+                    disabled={isFormBusy || cleanDigits(form.cnpj).length !== 14}
+                    isLoading={lookupCnpjMutation.isPending}
+                    onClick={() => lookupCnpjMutation.mutate()}
+                  >
+                    Buscar por CNPJ
+                  </Button>
+                </div>
+                <Text size="xsmall" className="text-ui-fg-subtle">
+                  Preenche razao social e endereco a partir da base da Nuvem Fiscal.
+                </Text>
               </div>
 
               <div className="flex flex-col gap-y-2">
@@ -424,19 +519,6 @@ const FiscalEmitentePage = () => {
               </div>
 
               <div className="flex flex-col gap-y-2">
-                <Label>Codigo IBGE municipio (7 digitos)</Label>
-                <Input
-                  value={form.codigo_ibge_municipio}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      codigo_ibge_municipio: event.target.value,
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="flex flex-col gap-y-2">
                 <Label>UF</Label>
                 <Input
                   value={form.uf}
@@ -452,17 +534,6 @@ const FiscalEmitentePage = () => {
                 <Input
                   value={form.cep}
                   onChange={(event) => setForm((prev) => ({ ...prev, cep: event.target.value }))}
-                />
-              </div>
-
-              <div className="flex flex-col gap-y-2">
-                <Label>Codigo IBGE UF</Label>
-                <Input
-                  type="number"
-                  value={form.codigo_ibge_uf}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, codigo_ibge_uf: event.target.value }))
-                  }
                 />
               </div>
 

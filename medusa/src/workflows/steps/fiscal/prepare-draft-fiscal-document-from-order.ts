@@ -130,6 +130,17 @@ export const prepareDraftFiscalDocumentFromOrderStep = createStep<
       order_id: order.id,
     })
 
+    const existingAuthorized = existingDocuments.find(
+      (document) => document.status === FiscalDocumentStatus.AUTORIZADO
+    )
+
+    if (existingAuthorized) {
+      throw new MedusaError(
+        MedusaError.Types.UNEXPECTED_STATE,
+        `Order ${order.id} already has an authorized NF-e (${existingAuthorized.id}).`
+      )
+    }
+
     const reusableDraft = existingDocuments.find(
       (document) =>
         document.status === FiscalDocumentStatus.RASCUNHO ||

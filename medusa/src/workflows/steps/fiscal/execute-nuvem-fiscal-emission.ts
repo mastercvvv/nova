@@ -75,6 +75,11 @@ type FiscalContractInput = {
   fin_nfe: number
 }
 
+type NfePaymentConfig = {
+  tPag: string
+  xPag?: string
+}
+
 export type ExecuteNuvemFiscalEmissionStepOutput = {
   fiscal_document_id: string
   status: FiscalDocumentStatus
@@ -228,6 +233,99 @@ const toNonEmptyString = (value: unknown, fallback: string) => {
   }
 
   return fallback
+}
+
+const toDigits = (value: unknown) => `${value ?? ""}`.replace(/\D/g, "")
+
+const normalizeInscricaoEstadual = (value: unknown) => {
+  const normalized = `${value ?? ""}`.trim().toUpperCase()
+  if (!normalized) {
+    return ""
+  }
+
+  if (normalized === "ISENTO") {
+    return "ISENTO"
+  }
+
+  return toDigits(normalized)
+}
+
+const normalizeCest = (value: unknown) => {
+  const digits = toDigits(value)
+  return digits.length === 7 ? digits : undefined
+}
+
+const ALLOWED_PAYMENT_METHODS = new Set([
+  "01",
+  "02",
+  "03",
+  "04",
+  "05",
+  "10",
+  "11",
+  "12",
+  "13",
+  "14",
+  "15",
+  "16",
+  "17",
+  "18",
+  "19",
+  "90",
+  "99",
+])
+
+const normalizePaymentMethod = (value: unknown) => {
+  const candidate = `${value ?? ""}`.trim()
+  if (!candidate) {
+    return "99"
+  }
+
+  const digits = toDigits(candidate)
+  if (digits.length === 1) {
+    return `0${digits}`
+  }
+
+  if (digits.length !== 2) {
+    return "99"
+  }
+
+  if (!ALLOWED_PAYMENT_METHODS.has(digits)) {
+    return "99"
+  }
+
+  return digits
+}
+
+const normalizePaymentDescription = (value: unknown) => {
+  if (typeof value !== "string") {
+    return ""
+  }
+
+  return value.trim()
+}
+
+const resolvePaymentConfig = (
+  payloadEnviado: Record<string, unknown> | null
+): NfePaymentConfig => {
+  const tPag = normalizePaymentMethod(
+    payloadEnviado
+      ? readString(payloadEnviado, ["pagamento.tPag", "payment.tPag", "tPag"])
+      : null
+  )
+
+  if (tPag === "99") {
+    const xPagCandidate = payloadEnviado
+      ? readString(payloadEnviado, ["pagamento.xPag", "payment.xPag", "xPag"])
+      : null
+    const xPag = normalizePaymentDescription(xPagCandidate)
+    return {
+      tPag,
+      xPag: xPag || "Outros",
+    }
+  }
+
+  return { tPag }
 }
 
 const resolveNuvemFiscalToken = async () => {
@@ -539,11 +637,19 @@ export const executeNuvemFiscalEmissionStep = createStep<
     const fiscalItemErrors: string[] = []
     const det = snapshotItems.map((item, index) => {
       const fiscalProfile = isObject(item.fiscal_profile) ? item.fiscal_profile : {}
-      const quantity = normalizeNumber(item.quantity, 0)
+      const quantityCandidate = normalizeNumber(item.quantity, NaN)
       const unitPrice = normalizeNumber(item.unit_price, 0)
+      const totalCandidate = normalizeNumber(item.total, NaN)
+      const quantity =
+        Number.isFinite(quantityCandidate) && quantityCandidate > 0
+          ? quantityCandidate
+          : Number.isFinite(totalCandidate) && totalCandidate > 0 && unitPrice > 0
+            ? totalCandidate / unitPrice
+            : 1
       const total =
-        normalizeNumber(item.total, NaN) ||
-        (quantity > 0 ? unitPrice * quantity : unitPrice)
+        Number.isFinite(totalCandidate) && totalCandidate >= 0
+          ? totalCandidate
+          : unitPrice * quantity
       const gtin = toNonEmptyString(fiscalProfile.gtin, "SEM GTIN")
       const ncm = toNonEmptyString(fiscalProfile.ncm, "")
       const csosn = toNonEmptyString(fiscalProfile.csosn, "102")
@@ -552,6 +658,7 @@ export const executeNuvemFiscalEmissionStep = createStep<
       const origem = normalizeNumber(fiscalProfile.origem, 0)
       const unidade = toNonEmptyString(fiscalProfile.unidade_medida, "UN")
       const itemCfop = toNonEmptyString(fiscalProfile.cfop_override, cfop)
+      const cest = normalizeCest(fiscalProfile.cest)
 
       if (!ncm) {
         fiscalItemErrors.push(
@@ -572,7 +679,7 @@ export const executeNuvemFiscalEmissionStep = createStep<
           cEAN: gtin,
           xProd: toNonEmptyString(item.title, `Item ${index + 1}`),
           NCM: ncm,
-          CEST: toNonEmptyString(fiscalProfile.cest, ""),
+          ...(cest ? { CEST: cest } : {}),
           CFOP: itemCfop,
           uCom: unidade,
           qCom: quantity,
@@ -622,6 +729,11 @@ export const executeNuvemFiscalEmissionStep = createStep<
       (acc, item) => acc + normalizeNumber(item.prod.vProd, 0),
       0
     )
+    const payloadEnviadoBase = isObject(fiscalDocument.payload_enviado)
+      ? fiscalDocument.payload_enviado
+      : null
+    const paymentConfig = resolvePaymentConfig(payloadEnviadoBase)
+    const paymentValue = paymentConfig.tPag === "90" ? 0 : totalProdutos
 
     const snapshotEmitente = {
       razao_social: issuer.razao_social,
@@ -685,7 +797,7 @@ export const executeNuvemFiscalEmissionStep = createStep<
         emit: {
           CNPJ: issuer.cnpj,
           xNome: issuer.razao_social,
-          IE: issuer.inscricao_estadual,
+          IE: normalizeInscricaoEstadual(issuer.inscricao_estadual),
           CRT: issuer.crt,
           enderEmit: {
             xLgr: issuer.endereco,
@@ -715,7 +827,8 @@ export const executeNuvemFiscalEmissionStep = createStep<
           indIEDest: customerProfile.ind_ie_dest,
           IE:
             customerProfile.ind_ie_dest === 1
-              ? customerProfile.inscricao_estadual ?? undefined
+              ? normalizeInscricaoEstadual(customerProfile.inscricao_estadual) ||
+                undefined
               : customerProfile.ind_ie_dest === 2
                 ? "ISENTO"
                 : undefined,
@@ -762,8 +875,9 @@ export const executeNuvemFiscalEmissionStep = createStep<
         pag: {
           detPag: [
             {
-              tPag: "99",
-              vPag: totalProdutos,
+              tPag: paymentConfig.tPag,
+              ...(paymentConfig.xPag ? { xPag: paymentConfig.xPag } : {}),
+              vPag: paymentValue,
             },
           ],
         },

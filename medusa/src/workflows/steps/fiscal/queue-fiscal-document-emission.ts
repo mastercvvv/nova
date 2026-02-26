@@ -60,6 +60,23 @@ export const queueFiscalDocumentEmissionStep = createStep<
       )
     }
 
+    const orderFiscalDocuments = await fiscalService.listFiscalDocuments({
+      order_id: fiscalDocument.order_id,
+    })
+
+    const authorizedForOrder = orderFiscalDocuments.find(
+      (document) =>
+        document.id !== fiscalDocument.id &&
+        document.status === FiscalDocumentStatus.AUTORIZADO
+    )
+
+    if (authorizedForOrder) {
+      throw new MedusaError(
+        MedusaError.Types.UNEXPECTED_STATE,
+        `Order ${fiscalDocument.order_id} already has an authorized NF-e (${authorizedForOrder.id}).`
+      )
+    }
+
     const updateData: Record<string, unknown> = {
       id: fiscalDocument.id,
       status: FiscalDocumentStatus.PENDENTE,
