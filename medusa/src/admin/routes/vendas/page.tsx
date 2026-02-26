@@ -58,6 +58,36 @@ type ProductVariantLite = {
   sku?: string | null
 }
 
+type FiscalEventLite = {
+  id: string
+  status?: string | null
+  mensagem?: string | null
+  created_at?: string | null
+}
+
+type FiscalDocumentLite = {
+  id: string
+  status?: string | null
+  ambiente?: string | null
+  serie?: string | null
+  numero_nf?: string | null
+  nuvem_fiscal_id?: string | null
+  chave_acesso?: string | null
+  protocolo?: string | null
+  mensagem_erro?: string | null
+  url_danfe?: string | null
+  url_xml?: string | null
+  created_at?: string | null
+  events?: FiscalEventLite[]
+}
+
+type OrderFiscalResponse = {
+  order_id: string
+  fiscal_document: FiscalDocumentLite | null
+  fiscal_events: FiscalEventLite[]
+  fiscal_documents: FiscalDocumentLite[]
+}
+
 type CreateSaleFormState = {
   region_id: string
   sales_channel_id: string
@@ -145,6 +175,78 @@ const getProductLabel = (product: ProductLite) => {
   return product.title?.trim() || product.handle?.trim() || product.id
 }
 
+const normalizeFiscalStatus = (status?: string | null) => {
+  return `${status ?? ""}`.trim().toLowerCase()
+}
+
+const isTerminalFiscalStatus = (status?: string | null) => {
+  const normalized = normalizeFiscalStatus(status)
+  return (
+    normalized === "autorizado" ||
+    normalized === "rejeitado" ||
+    normalized === "denegado" ||
+    normalized === "cancelado" ||
+    normalized === "erro"
+  )
+}
+
+const fiscalStatusLabel = (status?: string | null) => {
+  const normalized = normalizeFiscalStatus(status)
+  if (!normalized) {
+    return "sem_nf"
+  }
+
+  if (normalized === "rascunho") {
+    return "rascunho"
+  }
+
+  if (normalized === "pendente") {
+    return "pendente"
+  }
+
+  if (normalized === "autorizado") {
+    return "autorizado"
+  }
+
+  if (normalized === "rejeitado") {
+    return "rejeitado"
+  }
+
+  if (normalized === "denegado") {
+    return "denegado"
+  }
+
+  if (normalized === "cancelado") {
+    return "cancelado"
+  }
+
+  if (normalized === "erro") {
+    return "erro"
+  }
+
+  return normalized
+}
+
+const fiscalStatusColor = (
+  status?: string | null
+): "green" | "orange" | "grey" | "red" => {
+  const normalized = normalizeFiscalStatus(status)
+
+  if (normalized === "autorizado") {
+    return "green"
+  }
+
+  if (normalized === "pendente" || normalized === "rascunho") {
+    return "orange"
+  }
+
+  if (normalized === "rejeitado" || normalized === "denegado" || normalized === "erro") {
+    return "red"
+  }
+
+  return "grey"
+}
+
 const VendasPage = () => {
   const queryClient = useQueryClient()
   const [showForm, setShowForm] = useState(false)
@@ -155,6 +257,7 @@ const VendasPage = () => {
   const [isProductSearchFocused, setIsProductSearchFocused] = useState(false)
   const [selectedProduct, setSelectedProduct] = useState<ProductLite | null>(null)
   const [lastConvertedOrderId, setLastConvertedOrderId] = useState<string | null>(null)
+  const [isTrackingFiscalStatus, setIsTrackingFiscalStatus] = useState(false)
 
   const { data: draftOrdersData, isLoading: isLoadingDraftOrders } = useQuery({
     queryKey: ["vendas", "draft-orders"],
@@ -223,6 +326,30 @@ const VendasPage = () => {
 
   const variants = (variantsData?.variants ?? []) as ProductVariantLite[]
 
+  const {
+    data: lastOrderFiscalData,
+    isLoading: isLoadingLastOrderFiscal,
+    isFetching: isFetchingLastOrderFiscal,
+    isError: isErrorLastOrderFiscal,
+    refetch: refetchLastOrderFiscal,
+  } = useQuery({
+    queryKey: ["vendas", "last-order-fiscal", lastConvertedOrderId],
+    queryFn: () => {
+      if (!lastConvertedOrderId) {
+        throw new Error("Pedido nao informado para consulta fiscal.")
+      }
+
+      return sdk.client.fetch<OrderFiscalResponse>(
+        `/admin/orders/${lastConvertedOrderId}/fiscal`
+      )
+    },
+    enabled: Boolean(lastConvertedOrderId),
+    refetchInterval: isTrackingFiscalStatus ? 3000 : false,
+  })
+
+  const latestFiscalDocument = lastOrderFiscalData?.fiscal_document ?? null
+  const latestFiscalEvent = lastOrderFiscalData?.fiscal_events?.[0] ?? null
+
   const customerById = useMemo(
     () => new Map(customers.map((customer) => [customer.id, customer])),
     [customers]
@@ -274,6 +401,16 @@ const VendasPage = () => {
       }
     }
   }, [form.sales_channel_id, salesChannels])
+
+  useEffect(() => {
+    if (!isTrackingFiscalStatus) {
+      return
+    }
+
+    if (isTerminalFiscalStatus(latestFiscalDocument?.status)) {
+      setIsTrackingFiscalStatus(false)
+    }
+  }, [isTrackingFiscalStatus, latestFiscalDocument?.status])
 
   const resetForm = () => {
     setForm((previous) => ({
@@ -384,6 +521,7 @@ const VendasPage = () => {
         queryKey: ["vendas", "draft-orders"],
       })
       setLastConvertedOrderId(order.id)
+      setIsTrackingFiscalStatus(false)
       toast.success(`Draft convertido para pedido ${order.id}.`)
     },
     onError: (error: unknown) => {
@@ -415,6 +553,10 @@ const VendasPage = () => {
         queryKey: ["vendas", "draft-orders"],
       })
       setLastConvertedOrderId(order.id)
+      setIsTrackingFiscalStatus(true)
+      await queryClient.invalidateQueries({
+        queryKey: ["vendas", "last-order-fiscal", order.id],
+      })
       toast.success(`Pedido ${order.id} convertido e emissao fiscal iniciada.`)
     },
     onError: (error: unknown) => {
@@ -475,12 +617,73 @@ const VendasPage = () => {
                 Fluxo interno: criar draft_order, revisar e converter para order.
               </Text>
               {lastConvertedOrderId ? (
-                <div className="pt-1">
-                  <Button size="small" variant="transparent" asChild>
-                    <Link to={`/orders/${lastConvertedOrderId}`}>
-                      Abrir ultimo pedido convertido
-                    </Link>
-                  </Button>
+                <div className="pt-2 border border-ui-border-base rounded-md px-3 py-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <Text size="small" leading="compact" weight="plus">
+                      Pedido #{lastConvertedOrderId.slice(0, 12)}
+                    </Text>
+                    <Badge
+                      size="2xsmall"
+                      rounded="full"
+                      color={fiscalStatusColor(latestFiscalDocument?.status)}
+                    >
+                      {fiscalStatusLabel(latestFiscalDocument?.status)}
+                    </Badge>
+                  </div>
+
+                  <div className="pt-1">
+                    {isLoadingLastOrderFiscal ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Carregando status fiscal...
+                      </Text>
+                    ) : isErrorLastOrderFiscal ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Nao foi possivel carregar o status fiscal deste pedido.
+                      </Text>
+                    ) : latestFiscalEvent ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        {formatDateTime(latestFiscalEvent.created_at)}:{" "}
+                        {latestFiscalEvent.mensagem ?? "-"}
+                      </Text>
+                    ) : (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Sem eventos fiscais registrados ainda.
+                      </Text>
+                    )}
+                  </div>
+
+                  <div className="pt-2 flex items-center flex-wrap gap-2">
+                    <Button size="small" variant="transparent" asChild>
+                      <Link to={`/orders/${lastConvertedOrderId}`}>
+                        Abrir ultimo pedido convertido
+                      </Link>
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      isLoading={isFetchingLastOrderFiscal}
+                      onClick={() => refetchLastOrderFiscal()}
+                    >
+                      Atualizar status
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      disabled={isTerminalFiscalStatus(latestFiscalDocument?.status)}
+                      onClick={() =>
+                        setIsTrackingFiscalStatus((current) => !current)
+                      }
+                    >
+                      {isTrackingFiscalStatus
+                        ? "Pausar acompanhamento"
+                        : "Acompanhar automatico"}
+                    </Button>
+                    <Text size="xsmall" className="text-ui-fg-subtle">
+                      {isTrackingFiscalStatus
+                        ? "Polling ativo a cada 3s."
+                        : "Polling pausado."}
+                    </Text>
+                  </div>
                 </div>
               ) : null}
             </div>

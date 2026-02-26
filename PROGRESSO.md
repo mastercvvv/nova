@@ -17,6 +17,12 @@
   - chama `POST /admin/orders/:id/fiscal/prepare`;
   - chama `POST /admin/orders/:id/fiscal/emit`;
   - exibe atalho para abrir o ultimo pedido convertido.
+- Acompanhamento fiscal do ultimo pedido convertido adicionado na rota `Vendas`:
+  - consulta `GET /admin/orders/:id/fiscal`;
+  - mostra status atual + ultimo evento fiscal;
+  - polling automatico de 3s apos `Converter + NF-e`;
+  - para o polling ao atingir status terminal (`autorizado`, `rejeitado`, `denegado`, `cancelado`, `erro`);
+  - permite atualizar manualmente o status e pausar/retomar acompanhamento.
 - Fluxo fiscal async ja existente no backend (prepare/emit por `order` e widget fiscal em pedido).
 
 ## Estado tecnico
@@ -26,5 +32,5 @@
 
 ## Proximo passo recomendado
 - Evoluir `Vendas` para incluir montagem completa do draft (multiplos itens + endereco + frete).
-- Adicionar acompanhamento de status fiscal (polling curto) apos `Converter + NF-e`.
-- Criar atalho da tela `Vendas` para abrir pedido e documento fiscal vinculados.
+- Criar sincronizacao de retorno da Nuvem Fiscal por webhook/consulta dedicada para atualizar `fiscal_document` apos emissao assíncrona.
+- Exibir navegacao direta do `Vendas` para o widget fiscal do pedido (pedido + status/historico no mesmo fluxo).
