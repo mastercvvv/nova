@@ -1,7 +1,7 @@
 import { z } from "@medusajs/framework/zod"
 
 export const CreateCustomerFiscalProfileSchema = z.object({
-  customer_id: z.string(),
+  customer_id: z.string().min(1),
   tipo_pessoa: z.enum(["PF", "PJ"]),
   cpf_cnpj: z.string().min(11).max(14),
   nome_razao_social: z.string().min(1),

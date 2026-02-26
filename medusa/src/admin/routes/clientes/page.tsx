@@ -14,7 +14,7 @@ import {
   Toaster,
 } from "@medusajs/ui"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { sdk } from "../../lib/sdk"
 
 type TipoPessoa = "PF" | "PJ"
@@ -40,7 +40,15 @@ type CustomerFiscalProfile = {
   codigo_ibge_municipio: string
 }
 
+type AdminCustomerLite = {
+  id: string
+  email?: string | null
+  first_name?: string | null
+  last_name?: string | null
+}
+
 type FormData = {
+  customer_id: string
   tipo_pessoa: TipoPessoa
   cpf_cnpj: string
   nome_razao_social: string
@@ -59,6 +67,7 @@ type FormData = {
 }
 
 const EMPTY_FORM: FormData = {
+  customer_id: "",
   tipo_pessoa: "PF",
   cpf_cnpj: "",
   nome_razao_social: "",
@@ -95,11 +104,26 @@ const isProfileComplete = (p: CustomerFiscalProfile) =>
     p.codigo_ibge_municipio
   )
 
+const getCustomerLabel = (customer: AdminCustomerLite) => {
+  const fullName = [customer.first_name, customer.last_name]
+    .filter(Boolean)
+    .join(" ")
+    .trim()
+
+  if (fullName && customer.email) {
+    return `${fullName} (${customer.email})`
+  }
+
+  return fullName || customer.email || customer.id
+}
+
 const ClientesPage = () => {
   const queryClient = useQueryClient()
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormData>(EMPTY_FORM)
+  const [customerSearch, setCustomerSearch] = useState("")
+  const [isCustomerSearchFocused, setIsCustomerSearchFocused] = useState(false)
   const [cepLoading, setCepLoading] = useState(false)
 
   const { data, isLoading } = useQuery({
@@ -111,6 +135,44 @@ const ClientesPage = () => {
   })
 
   const profiles = data?.customer_fiscal_profiles ?? []
+
+  const { data: customersData, isLoading: isLoadingCustomers } = useQuery({
+    queryKey: ["customers-fiscal", "customers"],
+    queryFn: () =>
+      sdk.admin.customer.list({
+        limit: 100,
+        fields: "id,email,first_name,last_name",
+      }),
+  })
+
+  const customers = (customersData?.customers ?? []) as AdminCustomerLite[]
+  const customerById = useMemo(
+    () => new Map(customers.map((customer) => [customer.id, customer])),
+    [customers]
+  )
+
+  const customerSuggestions = useMemo(() => {
+    const query = customerSearch.trim().toLowerCase()
+    if (!query) {
+      return []
+    }
+
+    return customers
+      .filter((customer) => {
+        const fullName = [customer.first_name, customer.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+        const email = `${customer.email ?? ""}`.toLowerCase()
+
+        return (
+          fullName.includes(query) ||
+          email.includes(query) ||
+          customer.id.toLowerCase().includes(query)
+        )
+      })
+      .slice(0, 8)
+  }, [customerSearch, customers])
 
   const createMutation = useMutation({
     mutationFn: (body: FormData & { customer_id: string }) =>
@@ -160,18 +222,34 @@ const ClientesPage = () => {
 
   const resetForm = () => {
     setForm(EMPTY_FORM)
+    setCustomerSearch("")
+    setIsCustomerSearchFocused(false)
     setEditingId(null)
     setShowForm(false)
   }
 
   const openNew = () => {
     setForm(EMPTY_FORM)
+    setCustomerSearch("")
+    setIsCustomerSearchFocused(false)
     setEditingId(null)
     setShowForm(true)
   }
 
+  const handleSelectCustomer = (customer: AdminCustomerLite) => {
+    setForm((prev) => ({
+      ...prev,
+      customer_id: customer.id,
+    }))
+    setCustomerSearch(getCustomerLabel(customer))
+    setIsCustomerSearchFocused(false)
+  }
+
   const openEdit = (profile: CustomerFiscalProfile) => {
+    const selectedCustomer = customerById.get(profile.customer_id)
+
     setForm({
+      customer_id: profile.customer_id,
       tipo_pessoa: profile.tipo_pessoa,
       cpf_cnpj: profile.cpf_cnpj,
       nome_razao_social: profile.nome_razao_social,
@@ -188,11 +266,20 @@ const ClientesPage = () => {
       estado: profile.estado,
       codigo_ibge_municipio: profile.codigo_ibge_municipio,
     })
+    setCustomerSearch(
+      selectedCustomer ? getCustomerLabel(selectedCustomer) : profile.customer_id
+    )
+    setIsCustomerSearchFocused(false)
     setEditingId(profile.id)
     setShowForm(true)
   }
 
   const handleSubmit = () => {
+    if (!form.customer_id.trim()) {
+      toast.error("Selecione um cliente do cadastro do Medusa.")
+      return
+    }
+
     if (!form.cpf_cnpj || !form.nome_razao_social || !form.cep || !form.rua || !form.numero || !form.bairro || !form.cidade || !form.estado) {
       toast.error("Preencha os campos obrigatórios.")
       return
@@ -203,10 +290,12 @@ const ClientesPage = () => {
       inscricao_estadual: form.inscricao_estadual || undefined,
       complemento: form.complemento || undefined,
     }
+    const { customer_id, ...updatePayload } = payload
+
     if (editingId) {
-      updateMutation.mutate({ id: editingId, body: payload as any })
+      updateMutation.mutate({ id: editingId, body: updatePayload as any })
     } else {
-      createMutation.mutate({ ...payload, customer_id: "" } as any)
+      createMutation.mutate({ ...payload, customer_id } as any)
     }
   }
 
@@ -376,6 +465,63 @@ const ClientesPage = () => {
               <div className="flex flex-col gap-y-4">
                 <Heading level="h3">Dados Pessoais</Heading>
                 <div className="grid grid-cols-2 gap-4">
+                  <div className="flex flex-col gap-y-1 col-span-2">
+                    <Label>Cliente Medusa (busca por nome/email)</Label>
+                    <Input
+                      value={customerSearch}
+                      placeholder="Digite o inicio do nome ou email"
+                      onFocus={() => setIsCustomerSearchFocused(true)}
+                      onBlur={() => {
+                        setTimeout(() => {
+                          setIsCustomerSearchFocused(false)
+                        }, 120)
+                      }}
+                      onChange={(e) => {
+                        const value = e.target.value
+                        setCustomerSearch(value)
+                        setForm((prev) => ({
+                          ...prev,
+                          customer_id: "",
+                        }))
+                      }}
+                    />
+                    {isCustomerSearchFocused && customerSearch.trim().length > 0 ? (
+                      <div className="border border-ui-border-base rounded-md overflow-hidden">
+                        {isLoadingCustomers ? (
+                          <Text size="small" className="text-ui-fg-subtle px-3 py-2 block">
+                            Carregando clientes...
+                          </Text>
+                        ) : customerSuggestions.length === 0 ? (
+                          <Text size="small" className="text-ui-fg-subtle px-3 py-2 block">
+                            Nenhum cliente encontrado.
+                          </Text>
+                        ) : (
+                          customerSuggestions.map((customer) => (
+                            <button
+                              key={customer.id}
+                              type="button"
+                              className="w-full text-left px-3 py-2 text-sm hover:bg-ui-bg-subtle border-b border-ui-border-base last:border-b-0"
+                              onMouseDown={(event) => {
+                                event.preventDefault()
+                                handleSelectCustomer(customer)
+                              }}
+                            >
+                              {getCustomerLabel(customer)}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+                    {form.customer_id ? (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Cliente selecionado: {form.customer_id}
+                      </Text>
+                    ) : (
+                      <Text size="xsmall" className="text-ui-fg-subtle">
+                        Obrigatorio para emissao de NF-e.
+                      </Text>
+                    )}
+                  </div>
                   <div className="flex flex-col gap-y-1">
                     <Label>Tipo de Pessoa</Label>
                     <Select

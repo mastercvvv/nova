@@ -25,6 +25,10 @@
   - integrado na UI:
     - widget de pedido com botao `Sincronizar status`;
     - rota `Vendas` com sincronizacao automatica e sincronizacao manual.
+- Correcao de vinculo do cliente fiscal:
+  - tela `Clientes` agora exige selecionar cliente real do Medusa (autocomplete por nome/email);
+  - criacao de perfil fiscal de cliente nao aceita mais `customer_id` vazio;
+  - API valida existencia do customer e bloqueia perfil fiscal duplicado por cliente.
 - Fluxo fiscal async ja existente no backend (prepare/emit por `order` e widget fiscal em pedido).
 
 ## Estado tecnico
