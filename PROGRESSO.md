@@ -1,4 +1,4 @@
-# Progresso do Projeto Nova
+﻿# Progresso do Projeto Nova
 
 ## Ultima Atualizacao
 - Data: 2026-02-26
@@ -17,12 +17,14 @@
   - chama `POST /admin/orders/:id/fiscal/prepare`;
   - chama `POST /admin/orders/:id/fiscal/emit`;
   - exibe atalho para abrir o ultimo pedido convertido.
-- Acompanhamento fiscal do ultimo pedido convertido adicionado na rota `Vendas`:
-  - consulta `GET /admin/orders/:id/fiscal`;
-  - mostra status atual + ultimo evento fiscal;
-  - polling automatico de 3s apos `Converter + NF-e`;
-  - para o polling ao atingir status terminal (`autorizado`, `rejeitado`, `denegado`, `cancelado`, `erro`);
-  - permite atualizar manualmente o status e pausar/retomar acompanhamento.
+- Acompanhamento fiscal do ultimo pedido convertido adicionado na rota `Vendas`.
+- Sincronizacao dedicada de status fiscal implementada:
+  - nova rota `POST /admin/orders/:id/fiscal/sync`;
+  - workflow `sync-fiscal-document-status` para consultar a Nuvem Fiscal e atualizar o `fiscal_document`;
+  - cria evento fiscal somente quando houver mudanca real de status/dados;
+  - integrado na UI:
+    - widget de pedido com botao `Sincronizar status`;
+    - rota `Vendas` com sincronizacao automatica e sincronizacao manual.
 - Fluxo fiscal async ja existente no backend (prepare/emit por `order` e widget fiscal em pedido).
 
 ## Estado tecnico
@@ -32,5 +34,5 @@
 
 ## Proximo passo recomendado
 - Evoluir `Vendas` para incluir montagem completa do draft (multiplos itens + endereco + frete).
-- Criar sincronizacao de retorno da Nuvem Fiscal por webhook/consulta dedicada para atualizar `fiscal_document` apos emissao assíncrona.
-- Exibir navegacao direta do `Vendas` para o widget fiscal do pedido (pedido + status/historico no mesmo fluxo).
+- Implementar webhook da Nuvem Fiscal para atualizar status sem depender de polling.
+- Implementar cancelamento de NF-e no fluxo do pedido e refletir no historico fiscal.

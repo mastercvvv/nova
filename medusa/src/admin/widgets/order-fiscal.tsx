@@ -34,6 +34,13 @@ type OrderFiscalResponse = {
   fiscal_documents: FiscalDocument[]
 }
 
+type SyncFiscalStatusResponse = {
+  order_id: string
+  status: string
+  changed: boolean
+  skipped: boolean
+}
+
 const toDateTimeLabel = (value?: string | null) => {
   if (!value) {
     return "-"
@@ -149,9 +156,32 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
     },
   })
 
+  const syncMutation = useMutation({
+    mutationFn: () =>
+      sdk.client.fetch<SyncFiscalStatusResponse>(`/admin/orders/${order.id}/fiscal/sync`, {
+        method: "POST",
+      }),
+    onSuccess: async (result) => {
+      await invalidateFiscalQuery()
+      if (result.changed) {
+        toast.success("Status fiscal sincronizado com sucesso.")
+      } else {
+        toast.success("Sem alteracoes no status fiscal.")
+      }
+    },
+    onError: (error: unknown) => {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Nao foi possivel sincronizar o status fiscal."
+      toast.error(message)
+    },
+  })
+
   const fiscalDocument = data?.fiscal_document ?? null
   const fiscalEvents = data?.fiscal_events ?? []
-  const isBusy = prepareMutation.isPending || emitMutation.isPending
+  const isBusy =
+    prepareMutation.isPending || emitMutation.isPending || syncMutation.isPending
 
   return (
     <Container className="divide-y p-0">
@@ -277,6 +307,15 @@ const OrderFiscalWidget = ({ data: order }: DetailWidgetProps<AdminOrder>) => {
         )}
 
         <div className="flex items-center justify-end gap-2">
+          <Button
+            size="small"
+            variant="secondary"
+            disabled={isBusy}
+            isLoading={syncMutation.isPending}
+            onClick={() => syncMutation.mutate()}
+          >
+            Sincronizar status
+          </Button>
           <Button
             size="small"
             variant="secondary"

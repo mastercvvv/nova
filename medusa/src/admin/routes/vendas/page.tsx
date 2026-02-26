@@ -88,6 +88,13 @@ type OrderFiscalResponse = {
   fiscal_documents: FiscalDocumentLite[]
 }
 
+type SyncFiscalStatusResponse = {
+  order_id: string
+  status: string
+  changed: boolean
+  skipped: boolean
+}
+
 type CreateSaleFormState = {
   region_id: string
   sales_channel_id: string
@@ -331,12 +338,24 @@ const VendasPage = () => {
     isLoading: isLoadingLastOrderFiscal,
     isFetching: isFetchingLastOrderFiscal,
     isError: isErrorLastOrderFiscal,
-    refetch: refetchLastOrderFiscal,
   } = useQuery({
     queryKey: ["vendas", "last-order-fiscal", lastConvertedOrderId],
-    queryFn: () => {
+    queryFn: async () => {
       if (!lastConvertedOrderId) {
         throw new Error("Pedido nao informado para consulta fiscal.")
+      }
+
+      if (isTrackingFiscalStatus) {
+        try {
+          await sdk.client.fetch<SyncFiscalStatusResponse>(
+            `/admin/orders/${lastConvertedOrderId}/fiscal/sync`,
+            {
+              method: "POST",
+            }
+          )
+        } catch {
+          // Ignora erro de sincronizacao automatica e tenta carregar o ultimo estado local.
+        }
       }
 
       return sdk.client.fetch<OrderFiscalResponse>(
@@ -568,6 +587,31 @@ const VendasPage = () => {
     },
   })
 
+  const syncFiscalStatusMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      sdk.client.fetch<SyncFiscalStatusResponse>(`/admin/orders/${orderId}/fiscal/sync`, {
+        method: "POST",
+      }),
+    onSuccess: async (result, orderId) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["vendas", "last-order-fiscal", orderId],
+      })
+
+      if (result.changed) {
+        toast.success("Status fiscal sincronizado.")
+      } else {
+        toast.success("Sem alteracoes no status fiscal.")
+      }
+    },
+    onError: (error: unknown) => {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Nao foi possivel sincronizar o status fiscal."
+      toast.error(message)
+    },
+  })
+
   const deleteDraftOrderMutation = useMutation({
     mutationFn: (draftOrderId: string) => sdk.admin.draftOrder.delete(draftOrderId),
     onSuccess: async () => {
@@ -661,10 +705,11 @@ const VendasPage = () => {
                     <Button
                       size="small"
                       variant="secondary"
-                      isLoading={isFetchingLastOrderFiscal}
-                      onClick={() => refetchLastOrderFiscal()}
+                      isLoading={syncFiscalStatusMutation.isPending}
+                      disabled={syncFiscalStatusMutation.isPending}
+                      onClick={() => syncFiscalStatusMutation.mutate(lastConvertedOrderId)}
                     >
-                      Atualizar status
+                      Sincronizar status
                     </Button>
                     <Button
                       size="small"
@@ -680,8 +725,10 @@ const VendasPage = () => {
                     </Button>
                     <Text size="xsmall" className="text-ui-fg-subtle">
                       {isTrackingFiscalStatus
-                        ? "Polling ativo a cada 3s."
-                        : "Polling pausado."}
+                        ? "Sincronizacao automatica ativa a cada 3s."
+                        : isFetchingLastOrderFiscal
+                          ? "Atualizando dados fiscais..."
+                          : "Sincronizacao automatica pausada."}
                     </Text>
                   </div>
                 </div>
