@@ -660,6 +660,14 @@ const VendasPage = () => {
               <Text size="small" className="text-ui-fg-subtle">
                 Fluxo interno: criar draft_order, revisar e converter para order.
               </Text>
+              <div className="pt-2 flex items-center flex-wrap gap-2">
+                <Button size="small" variant="secondary" asChild>
+                  <Link to="/fiscal-emitente">Configurar emitente</Link>
+                </Button>
+                <Button size="small" variant="secondary" asChild>
+                  <Link to="/fiscal-contratos">Configurar contratos fiscais</Link>
+                </Button>
+              </div>
               {lastConvertedOrderId ? (
                 <div className="pt-2 border border-ui-border-base rounded-md px-3 py-2">
                   <div className="flex items-center justify-between gap-3">
