@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "medusa-docs": {
+      "command": "node",
+      "args": ["c:\\projetos\\Medusa.js-Documentation-MCP-Server\\dist\\index.js"],
+      "env": {
+        "MEDUSA_DOCS_PATH": "c:\\projetos\\Medusa.js-Documentation-MCP-Server\\docs\\medusa-docs.txt"
+      }
+    }
+  }
+}
