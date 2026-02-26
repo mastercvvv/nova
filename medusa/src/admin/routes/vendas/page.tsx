@@ -14,6 +14,7 @@ import {
 } from "@medusajs/ui"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { sdk } from "../../lib/sdk"
 
 type DraftOrderLite = {
@@ -153,6 +154,7 @@ const VendasPage = () => {
   const [productSearch, setProductSearch] = useState("")
   const [isProductSearchFocused, setIsProductSearchFocused] = useState(false)
   const [selectedProduct, setSelectedProduct] = useState<ProductLite | null>(null)
+  const [lastConvertedOrderId, setLastConvertedOrderId] = useState<string | null>(null)
 
   const { data: draftOrdersData, isLoading: isLoadingDraftOrders } = useQuery({
     queryKey: ["vendas", "draft-orders"],
@@ -381,6 +383,7 @@ const VendasPage = () => {
       await queryClient.invalidateQueries({
         queryKey: ["vendas", "draft-orders"],
       })
+      setLastConvertedOrderId(order.id)
       toast.success(`Draft convertido para pedido ${order.id}.`)
     },
     onError: (error: unknown) => {
@@ -388,6 +391,37 @@ const VendasPage = () => {
         error instanceof Error && error.message
           ? error.message
           : "Nao foi possivel converter o draft_order."
+      toast.error(message)
+    },
+  })
+
+  const convertAndEmitFiscalMutation = useMutation({
+    mutationFn: async (draftOrderId: string) => {
+      const { order } = await sdk.admin.draftOrder.convertToOrder(draftOrderId)
+
+      await sdk.client.fetch(`/admin/orders/${order.id}/fiscal/prepare`, {
+        method: "POST",
+      })
+
+      await sdk.client.fetch(`/admin/orders/${order.id}/fiscal/emit`, {
+        method: "POST",
+        body: {},
+      })
+
+      return { order }
+    },
+    onSuccess: async ({ order }) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["vendas", "draft-orders"],
+      })
+      setLastConvertedOrderId(order.id)
+      toast.success(`Pedido ${order.id} convertido e emissao fiscal iniciada.`)
+    },
+    onError: (error: unknown) => {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Nao foi possivel converter e iniciar a emissao fiscal."
       toast.error(message)
     },
   })
@@ -440,6 +474,15 @@ const VendasPage = () => {
               <Text size="small" className="text-ui-fg-subtle">
                 Fluxo interno: criar draft_order, revisar e converter para order.
               </Text>
+              {lastConvertedOrderId ? (
+                <div className="pt-1">
+                  <Button size="small" variant="transparent" asChild>
+                    <Link to={`/orders/${lastConvertedOrderId}`}>
+                      Abrir ultimo pedido convertido
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
             </div>
             <Button
               size="small"
@@ -517,6 +560,7 @@ const VendasPage = () => {
                             variant="secondary"
                             disabled={
                               convertToOrderMutation.isPending ||
+                              convertAndEmitFiscalMutation.isPending ||
                               `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
                             }
                             isLoading={
@@ -529,8 +573,27 @@ const VendasPage = () => {
                           </Button>
                           <Button
                             size="small"
+                            disabled={
+                              convertToOrderMutation.isPending ||
+                              convertAndEmitFiscalMutation.isPending ||
+                              `${draftOrder.status ?? ""}`.toLowerCase() === "completed"
+                            }
+                            isLoading={
+                              convertAndEmitFiscalMutation.isPending &&
+                              convertAndEmitFiscalMutation.variables === draftOrder.id
+                            }
+                            onClick={() => convertAndEmitFiscalMutation.mutate(draftOrder.id)}
+                          >
+                            Converter + NF-e
+                          </Button>
+                          <Button
+                            size="small"
                             variant="danger"
-                            disabled={deleteDraftOrderMutation.isPending}
+                            disabled={
+                              deleteDraftOrderMutation.isPending ||
+                              convertToOrderMutation.isPending ||
+                              convertAndEmitFiscalMutation.isPending
+                            }
                             isLoading={
                               deleteDraftOrderMutation.isPending &&
                               deleteDraftOrderMutation.variables === draftOrder.id

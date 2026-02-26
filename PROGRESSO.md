@@ -12,6 +12,11 @@
   - busca de cliente por nome/email (autocomplete);
   - busca de produto por nome e selecao de variante;
   - quantidade e preco unitario opcionais.
+- Na rota `Vendas`, acao de `Converter + NF-e` adicionada:
+  - converte o draft para `order`;
+  - chama `POST /admin/orders/:id/fiscal/prepare`;
+  - chama `POST /admin/orders/:id/fiscal/emit`;
+  - exibe atalho para abrir o ultimo pedido convertido.
 - Fluxo fiscal async ja existente no backend (prepare/emit por `order` e widget fiscal em pedido).
 
 ## Estado tecnico
@@ -20,7 +25,6 @@
 - Build Medusa: OK (backend + frontend).
 
 ## Proximo passo recomendado
-- Na tela `Vendas`, adicionar acao de pos-conversao para disparar:
-  1) `POST /admin/orders/:id/fiscal/prepare`
-  2) `POST /admin/orders/:id/fiscal/emit`
-- Exibir retorno de sucesso/erro e atalho para abrir o pedido convertido.
+- Evoluir `Vendas` para incluir montagem completa do draft (multiplos itens + endereco + frete).
+- Adicionar acompanhamento de status fiscal (polling curto) apos `Converter + NF-e`.
+- Criar atalho da tela `Vendas` para abrir pedido e documento fiscal vinculados.
